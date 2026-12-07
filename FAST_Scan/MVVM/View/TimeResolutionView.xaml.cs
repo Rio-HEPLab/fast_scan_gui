@@ -38,6 +38,39 @@ namespace FAST_Scan.MVVM.View
             if (viewModel != null) viewModel.DisplayReady += OnDisplayReady;
         }
 
+        // Escolhe a pasta e o nome base da gravação (a extensão é ignorada).
+        private void BrowseRecordPath_Click(object sender, RoutedEventArgs e)
+        {
+            if (viewModel == null) return;
+
+            var dialog = new Microsoft.Win32.SaveFileDialog
+            {
+                Title = "Choose the folder and base name of the recording",
+                FileName = "timeres",
+                Filter = "All files (*.*)|*.*",
+                OverwritePrompt = false
+            };
+
+            try
+            {
+                string folder = System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(viewModel.RecordPathText));
+                if (System.IO.Directory.Exists(folder)) dialog.InitialDirectory = folder;
+            }
+            catch (Exception)
+            {
+                // caminho inválido digitado: abre o diálogo na pasta padrão
+            }
+
+            if (dialog.ShowDialog() == true)
+            {
+                string path = dialog.FileName;
+                string extension = System.IO.Path.GetExtension(path).ToLowerInvariant();
+                if (extension == ".bin" || extension == ".csv" || extension == ".json")
+                    path = System.IO.Path.ChangeExtension(path, null);
+                viewModel.RecordPathText = path;
+            }
+        }
+
         private void OnUnloaded(object sender, RoutedEventArgs e)
         {
             if (viewModel != null)

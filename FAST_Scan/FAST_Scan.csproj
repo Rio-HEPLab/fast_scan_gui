@@ -202,6 +202,7 @@
     <Compile Include="Core\Analysis\PulseTimingAnalyzer.cs" />
     <Compile Include="Core\Analysis\PulseTimingSettings.cs" />
     <Compile Include="Core\Analysis\TimeResolutionAccumulator.cs" />
+    <Compile Include="Core\Recording\WaveformRecorder.cs" />
     <Compile Include="Core\Oscilloscope\IBlockSource.cs" />
     <Compile Include="Core\Oscilloscope\ScopeSettings.cs" />
     <Compile Include="Core\Oscilloscope\SimulatedScope.cs" />

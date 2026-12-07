@@ -199,6 +199,26 @@
                     </StackPanel>
                 </GroupBox>
 
+                <GroupBox Header="Recording (raw waveforms)" IsEnabled="{Binding CanEdit}" Margin="0,0,0,8">
+                    <StackPanel Margin="5">
+                        <CheckBox Content="Record all acquired waveforms" IsChecked="{Binding RecordWaveforms}" Margin="0,2"/>
+                        <RadioButton Content="Binary + metadata (JSON)" IsChecked="{Binding RecordBinary, Mode=TwoWay}" Margin="0,6,0,2"/>
+                        <RadioButton Content="CSV in volts (large and slow)" IsChecked="{Binding RecordCsv, Mode=TwoWay}" Margin="0,2"/>
+                        <Grid Margin="0,6,0,0">
+                          <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="100"/></Grid.ColumnDefinitions>
+                          <TextBlock Grid.Column="0" Text="Stop after N waveforms (0 = no limit)" TextWrapping="Wrap" Style="{StaticResource FieldLabel}"/>
+                          <TextBox Grid.Column="1" Text="{Binding RecordFramesText, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource FieldBox}"/>
+                        </Grid>
+                        <TextBlock Text="File name without extension (date and time are added)" TextWrapping="Wrap"
+                                   Style="{StaticResource FieldLabel}" Margin="0,6,0,0"/>
+                        <Grid>
+                          <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                          <TextBox Grid.Column="0" Text="{Binding RecordPathText, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource FieldBox}"/>
+                          <Button Grid.Column="1" Content="Browse..." Margin="4,3,0,3" Padding="8,0" Click="BrowseRecordPath_Click"/>
+                        </Grid>
+                    </StackPanel>
+                </GroupBox>
+
                 <GroupBox Header="Histogram and target" Margin="0,0,0,8">
                     <StackPanel Margin="5">
                         <Grid>

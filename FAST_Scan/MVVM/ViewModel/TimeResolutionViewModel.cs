@@ -2,11 +2,13 @@
 using FAST_Scan.Core.Analysis;
 using FAST_Scan.Core.Caen;
 using FAST_Scan.Core.Oscilloscope;
+using FAST_Scan.Core.Recording;
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
+using System.IO;
 using System.Runtime.ExceptionServices;
 using System.Text;
 using System.Threading;
@@ -63,6 +65,7 @@ namespace FAST_Scan.MVVM.ViewModel
     {
         public bool Simulated { get; set; }
         public bool UseDigitizer { get; set; }
+        public RecordingSettings Recording { get; set; }   // null = não grava
         public DigitizerSettings Digitizer { get; set; }
         public int DigitizerChannel { get; set; }
         public int DigitizerEventsPerBlock { get; set; }
@@ -145,6 +148,45 @@ namespace FAST_Scan.MVVM.ViewModel
         public bool ReadXZero { get; set; } = true;
         public bool DigitizeTrigger { get; set; } = false;
         public bool VerboseLog { get; set; } = false;
+
+        // ---------------- Gravação das waveforms ----------------
+        private bool _recordCsv = false;
+        private string _recordPath = DefaultRecordPath();
+
+        public bool RecordWaveforms { get; set; } = false;
+        public string RecordFramesText { get; set; } = "0";   // parar após N waveforms gravadas; 0 = sem limite
+        private volatile bool _recordLimitReached;
+
+        public bool RecordBinary
+        {
+            get { return !_recordCsv; }
+            set { if (value) SetRecordCsv(false); }
+        }
+
+        public bool RecordCsv
+        {
+            get { return _recordCsv; }
+            set { if (value) SetRecordCsv(true); }
+        }
+
+        private void SetRecordCsv(bool csv)
+        {
+            _recordCsv = csv;
+            OnPropertyChanged("RecordBinary");
+            OnPropertyChanged("RecordCsv");
+        }
+
+        // Caminho base, sem extensão (a data e a hora são acrescentadas ao gravar).
+        public string RecordPathText
+        {
+            get { return _recordPath; }
+            set { _recordPath = value; OnPropertyChanged(); }
+        }
+
+        private static string DefaultRecordPath()
+        {
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "FAST_Scan", "Recordings", "timeres");
+        }
 
         // ---------------- Análise ----------------
         public bool NegativePulse { get; set; } = false;
@@ -302,6 +344,8 @@ namespace FAST_Scan.MVVM.ViewModel
             {
                 if (cfg.TargetEvents > 0 && _acc.ValidEvents >= cfg.TargetEvents)
                     StatusText = "Target of " + cfg.TargetEvents + " valid events reached.";
+                else if (_recordLimitReached)
+                    StatusText = "Recorded " + cfg.Recording.MaxFrames + " waveforms; acquisition finished.";
                 else
                     StatusText = "Stopped.";
                 Logger.Instance.Log("Time Resolution stopped. Valid events: " + _acc.ValidEvents + ".", LogType.Info);
@@ -337,6 +381,16 @@ namespace FAST_Scan.MVVM.ViewModel
                 StatusText = "Acquiring...";
                 Logger.Instance.Log("Time Resolution: acquisition started.", LogType.Info);
 
+                WaveformRecorder recorder = null;
+                _recordLimitReached = false;
+                if (cfg.Recording != null)
+                {
+                    recorder = new WaveformRecorder(cfg.Recording, SourceName(cfg), BuildRecordingContext(cfg));
+                    Logger.Instance.Log("Recording acquired waveforms (" + (cfg.Recording.Format == RecordingFormat.Csv ? "CSV" : "binary + JSON") +
+                        (cfg.Recording.MaxFrames > 0 ? ", stops after " + cfg.Recording.MaxFrames + " waveforms" : "") +
+                        ") to " + recorder.BasePath + "_*", LogType.Info);
+                }
+
                 var queue = new BlockingCollection<WaveformBlock>(3);
                 Exception analysisError = null;
 
@@ -368,14 +422,34 @@ namespace FAST_Scan.MVVM.ViewModel
                     {
                         WaveformBlock block = source.CaptureBlock(runCts.Token);
                         blocks++;
+
+                        // Grava o bloco ANTES da análise: todo frame adquirido fica no disco.
+                        // No bloco que completa o limite, só os frames gravados seguem para a análise
+                        // (o resultado da tela fica igual ao que se obtém reanalisando o arquivo).
+                        bool limitReached = false;
+                        if (recorder != null)
+                        {
+                            int recorded;
+                            try { recorded = recorder.Write(block); }
+                            catch (Exception ex) { throw new IOException("Recording failed: " + ex.Message, ex); }
+                            if (recorded < block.FrameCount) block.FrameCount = recorded;
+                            limitReached = recorder.LimitReached;
+                        }
                         frames += block.FrameCount;
+
                         queue.Add(block, runCts.Token);
 
                         double seconds = clock.Elapsed.TotalSeconds;
                         CountersText = string.Format(CultureInfo.InvariantCulture,
-                            "Blocks: {0}\nFrames captured: {1} ({2:0} frames/s)\nValid events: {3} of {4} analyzed\nRejected: {5}\nMean amplitude: {10:0.0} mV\nLast block: capture {6:0} ms | XZero {7:0} ms | CURVe? {8:0} ms | transfer {9:0} ms",
+                            "Blocks: {0}\nFrames captured: {1} ({2:0} frames/s)\nValid events: {3} of {4} analyzed\nRejected: {5}\nMean amplitude: {10:0.0} mV\nLast block: capture {6:0} ms | XZero {7:0} ms | CURVe? {8:0} ms | transfer {9:0} ms{11}",
                             blocks, frames, frames / seconds, acc.ValidEvents, acc.FramesAnalyzed,
-                            acc.RejectSummary(), block.CaptureMs, block.XZeroMs, block.CurveMs, block.TransferMs, acc.MeanAmplitudeVolts * 1000);
+                            acc.RejectSummary(), block.CaptureMs, block.XZeroMs, block.CurveMs, block.TransferMs, acc.MeanAmplitudeVolts * 1000, RecordingLine(recorder));
+
+                        if (limitReached)
+                        {
+                            _recordLimitReached = true;
+                            runCts.Cancel();   // limite de gravação atingido: encerra a aquisição
+                        }
                     }
                 }
                 catch (OperationCanceledException)
@@ -390,18 +464,61 @@ namespace FAST_Scan.MVVM.ViewModel
                 {
                     queue.CompleteAdding();
                     analysis.Wait();
+
+                    // Fecha os arquivos só depois que a aquisição e a análise terminaram.
+                    if (recorder != null)
+                    {
+                        try
+                        {
+                            recorder.Dispose();
+                            Logger.Instance.Log("Recording saved: " + recorder.Describe() + " (" + recorder.BasePath + "_*).", LogType.Info);
+                        }
+                        catch (Exception ex)
+                        {
+                            Logger.Instance.Log(ex.Message, LogType.Error);
+                        }
+                    }
                 }
 
                 // Atualiza os contadores finais depois que a análise terminou.
                 CountersText = string.Format(CultureInfo.InvariantCulture,
-                    "Blocks: {0}\nFrames captured: {1}\nValid events: {2} of {3} analyzed\nRejected: {4}",
-                    blocks, frames, acc.ValidEvents, acc.FramesAnalyzed, acc.RejectSummary());
+                    "Blocks: {0}\nFrames captured: {1}\nValid events: {2} of {3} analyzed\nRejected: {4}{5}",
+                    blocks, frames, acc.ValidEvents, acc.FramesAnalyzed, acc.RejectSummary(), RecordingLine(recorder));
 
                 if (analysisError != null)
                     throw new InvalidOperationException("Analysis error: " + analysisError.Message, analysisError);
                 if (captureError != null)
                     ExceptionDispatchInfo.Capture(captureError).Throw();
             }
+        }
+
+        private static string RecordingLine(WaveformRecorder recorder)
+        {
+            return recorder == null ? "" : "\nRecording: " + recorder.Describe();
+        }
+
+        private static string SourceName(TimeResolutionRunConfig cfg)
+        {
+            return cfg.UseDigitizer ? "digitizer" : cfg.Simulated ? "simulator" : "oscilloscope";
+        }
+
+        // Configurações que vão para o .json da gravação (para reproduzir a aquisição).
+        private static Dictionary<string, object> BuildRecordingContext(TimeResolutionRunConfig cfg)
+        {
+            var context = new Dictionary<string, object>();
+            if (cfg.UseDigitizer)
+            {
+                context["digitizer"] = cfg.Digitizer;
+                context["digitizer_channel"] = cfg.DigitizerChannel;
+                context["digitizer_events_per_block"] = cfg.DigitizerEventsPerBlock;
+            }
+            else
+            {
+                context["oscilloscope"] = cfg.Scope;
+                if (cfg.Simulated) context["simulation"] = cfg.Simulation;
+            }
+            context["pulse_analysis_at_acquisition"] = cfg.Timing;
+            return context;
         }
 
         // ------------------------------------------------------------------
@@ -715,8 +832,16 @@ namespace FAST_Scan.MVVM.ViewModel
                 }
             }
 
+            RecordingSettings recording = null;
+            if (RecordWaveforms)
+            {
+                recording = BuildRecordingSettings(out error);
+                if (recording == null) return null;
+            }
+
             return new TimeResolutionRunConfig
             {
+                Recording = recording,
                 Simulated = _isSimulated,
                 UseDigitizer = _isDigitizer,
                 Digitizer = digitizer,
@@ -728,6 +853,52 @@ namespace FAST_Scan.MVVM.ViewModel
                 Histogram = hist,
                 TargetEvents = target,
                 Verbose = VerboseLog
+            };
+        }
+
+        private RecordingSettings BuildRecordingSettings(out string error)
+        {
+            error = null;
+            string text = (RecordPathText ?? "").Trim();
+            if (text.Length == 0)
+            {
+                error = "Enter the recording file name (without extension).";
+                return null;
+            }
+
+            string full;
+            try { full = Path.GetFullPath(text); }
+            catch (Exception ex)
+            {
+                error = "Invalid recording path: " + ex.Message;
+                return null;
+            }
+
+            if (full.EndsWith("\\") || full.EndsWith("/"))
+            {
+                error = "The recording path must end with a file name, not a folder separator.";
+                return null;
+            }
+
+            try { Directory.CreateDirectory(Path.GetDirectoryName(full)); }
+            catch (Exception ex)
+            {
+                error = "Cannot create the recording folder: " + ex.Message;
+                return null;
+            }
+
+            int maxFrames;
+            if (!TryInt(RecordFramesText, 0, 2000000000, out maxFrames))
+            {
+                error = "Waveforms to record must be an integer (0 = no limit).";
+                return null;
+            }
+
+            return new RecordingSettings
+            {
+                BasePath = full,
+                Format = _recordCsv ? RecordingFormat.Csv : RecordingFormat.Binary,
+                MaxFrames = maxFrames
             };
         }
 
